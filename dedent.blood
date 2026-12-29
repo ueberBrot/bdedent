@@ -22,7 +22,7 @@ pub fn strip(text: str) -> str {
     while at < text.len() {
         let line = line_at(text, at)
         // The whole of `shared`, except on a blank line.
-        let cut = common_prefix(text[at..line.body], shared)
+        let cut = std.bytes.common_prefix_len(text[at..line.body], shared)
         let rest: view str = text[at + cut..line.next]
         out.push(rest)
         at = line.next
@@ -70,10 +70,7 @@ priv fn line_at(text: str, start: u64) -> Line {
         // A `\r` without a `\n` after it is text.
         if newline > start && text.byte(newline - 1) == '\r' { end = newline - 1 }
     }
-    let body = start
-    while body < end && (text.byte(body) == ' ' || text.byte(body) == '\t') {
-        body += 1
-    }
+    let body = text.skip_bytes(start, { b => b == ' ' || b == '\t' })
     Line { body, end, next }
 }
 
@@ -84,20 +81,11 @@ priv fn shared_indentation(text: str) -> view str {
         let line = line_at(text, at)
         if line.body < line.end {
             let own: view str = text[at..line.body]
-            let len = if shared is .Some(s) { common_prefix(own, s) } else { own.len() }
+            let len = if shared is .Some(s) { std.bytes.common_prefix_len(own, s) } else { own.len() }
             let common: view str = own[..len]
             shared = .Some(common)
         }
         at = line.next
     }
     shared ?? ""
-}
-
-/// The number of bytes that `a` and `b` both start with.
-priv fn common_prefix(a: view str, b: view str) -> u64 {
-    let n: u64 = 0
-    while n < a.len() && n < b.len() && a.byte(n) == b.byte(n) {
-        n += 1
-    }
-    n
 }
