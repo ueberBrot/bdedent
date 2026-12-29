@@ -126,6 +126,16 @@ test "indent takes a prefix of any length" {
     }
 }
 
+test "indent does not reserve memory for the prefix of empty lines" {
+    let text = "\n".repeat(100_000)
+    let prefix = "x".repeat(1000)
+    let before = std.perf.heap_bytes()
+    let out = indent(text, prefix)
+    // Room for a prefix on each line would be 100 MB.
+    assert std.perf.heap_bytes() - before < 1_000_000
+    assert out == text
+}
+
 /// A line of the slow versions below. They follow the documented rules and share no code with the
 /// library: they split the text into lines first and compare one character at a time.
 priv struct SlowLine {
