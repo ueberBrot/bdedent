@@ -16,26 +16,132 @@ namespace bdedent
 /// A blank line loses only the part of the shared indentation that it starts with. If all lines are
 /// blank, the text stays the same.
 pub fn strip(text: str) -> str {
+    let first = first_indentation(text)
+    if first.is_empty() { return text.clone() }
+    if has_short_lines(text) { strip_short_lines(text, first) } else { strip_long_lines(text, first) }
+}
+
+/// `strip` for a text whose first line that is not blank starts with `first`.
+priv fn strip_long_lines(text: str, first: [u8]) -> str {
     let bytes: [u8] = text
-    let shared = shared_indentation(bytes)
-    if shared.is_empty() { return text.clone() }
     let out = std.text.with_capacity(text.len())
+    let shared = first
+    let restarts: u64 = 0
     let copied: u64 = 0
-    let at: u64 = 0
-    let lines = Lines {}
-    while at < text.len() {
-        // The whole of `shared`, except on a blank line.
-        let cut = std.bytes.common_prefix_len(bytes[at..], shared)
-        if cut > 0 {
-            let before: view str = text[copied..at]
-            out.push(before)
-            copied = at + cut
+    let start: u64 = 0
+    let lines = Lines { are_huge: has_huge_lines(text) }
+    while start < text.len() {
+        let len = shared.len()
+        let cut = cut_of_line(bytes[start..], shared, mut len)
+        if len < shared.len() {
+            restarts += 1
+            shared = shorter(bytes, shared[..len], restarts)
+            if shared.is_empty() { return text.clone() }
+            out.clear()
+            copied = 0
+            start = 0
+            lines = Lines { are_huge: has_huge_lines(text) }
+            continue
         }
-        at = lines.next(bytes)
+        if cut > 0 {
+            let before: view str = text[copied..start]
+            out.push(before)
+            copied = start + cut
+        }
+        start = lines.next(bytes)
     }
     let rest: view str = text[copied..]
     out.push(rest)
     out
+}
+
+/// `strip_long_lines` for a text with short lines, where a call to copy each line takes most of the time.
+///
+/// It copies a fixed number of bytes for most lines, which needs no call.
+@overflow(wrap)
+priv fn strip_short_lines(text: str, first: [u8]) -> str {
+    let source: [u8] = text
+    let bytes = std.bytes.Bytes.zeroed(text.len())
+    let out = bytes.slice_mut(0, text.len())
+    let shared = first
+    let restarts: u64 = 0
+    loop {
+        let len = shared.len()
+        let at: u64 = 0
+        // Compares up to 16 bytes at once. The bytes after `shared` can have any value.
+        let is_short = shared.len() <= 16
+        let want = std.simd.u8x16.load_tail(shared[..std.num.min(shared.len(), 16)], 0, 0)
+        let any = want == std.simd.u8x16.splat(0)
+        let is_done = each_line(source) { start, next =>
+            let has_all = if is_short {
+                source.len() - start >= 16 && ((std.simd.u8x16.load(source, start) == want) | any).all()
+            } else {
+                source.len() - start >= shared.len() && std.bytes.eq(source[start..start + shared.len()], shared)
+            }
+            let cut = if has_all { shared.len() } else { 0 }
+            if !has_all && !is_empty(source, start, next) { cut = cut_of_line(source[start..], shared, mut len) }
+            at = put(mut out, at, source, start + cut, next)
+            len == shared.len()
+        }
+        if is_done {
+            bytes.truncate(at)
+            return into_text(move bytes)
+        }
+        restarts += 1
+        shared = shorter(source, shared[..len], restarts)
+        if shared.is_empty() { return text.clone() }
+    }
+}
+
+/// The next indentation to try after a line that starts with only `shared` of the last one.
+///
+/// Most texts share the indentation of the first line, so one pass is enough. But the indentation can get
+/// shorter on every line, so the second restart looks at all lines first and is the last one.
+priv fn shorter(text: [u8], shared: [u8], restarts: u64) -> [u8] {
+    if restarts < 2 { shared } else { shared_indentation(text) }
+}
+
+/// How much of `shared` the first line of `text` starts with. Shortens `len` to that if the line has text.
+@inline(always)
+priv fn cut_of_line(text: [u8], shared: [u8], mut len: u64) -> u64 {
+    let same = std.bytes.common_prefix_len(text, shared)
+    if same < shared.len() && !is_line_end(text, skip_blank(text, same)) { len = same }
+    same
+}
+
+/// The indentation of the first line that is not blank.
+priv fn first_indentation(text: [u8]) -> [u8] {
+    let start: u64 = 0
+    for at in 0..text.len() {
+        let c = text[at]
+        if c == ' ' || c == '\t' { continue }
+        if c == '\n' {
+            start = at + 1
+        } else if !is_line_end(text, at) {
+            return text[start..at]
+        }
+    }
+    text[..0]
+}
+
+/// The indentation that all lines with text share.
+priv fn shared_indentation(text: [u8]) -> [u8] {
+    // Empty until the first line that is not blank.
+    let shared: [u8] = text[..0]
+    let at: u64 = 0
+    let lines = Lines { are_huge: has_huge_lines(text) }
+    while at < text.len() {
+        let same = std.bytes.common_prefix_len(text[at..], shared)
+        if shared.is_empty() || same < shared.len() {
+            let body = skip_blank(text, at + same)
+            if !is_line_end(text, body) {
+                shared = if shared.is_empty() { text[at..body] } else { shared[..same] }
+                if shared.is_empty() { return shared }
+            }
+        }
+        at = lines.next(text)
+    }
+    shared
 }
 
 /// Returns `text` with `prefix` at the start of each line that is not empty.
@@ -47,82 +153,215 @@ pub fn strip(text: str) -> str {
 /// indentation. `text` must also have at least one line that is not blank.
 pub fn indent(text: str, prefix: str) -> str {
     if prefix == "" { return text.clone() }
+    if prefix.len() <= 64 && has_short_lines(text) {
+        let added = prefix.len() * (std.bytes.count_byte(text, '\n') + 1)
+        // With many empty lines, the result can be much smaller than this.
+        if added / 4 <= text.len() { return indent_short_lines(text, prefix, added) }
+    }
+    indent_long_lines(text, prefix)
+}
+
+@inline(always)
+priv fn indent_long_lines(text: str, prefix: str) -> str {
     let bytes: [u8] = text
-    // Room for a prefix on each line, but at most twice the text, because many lines can be empty.
-    let count = std.bytes.count_byte(bytes, '\n') + 1
-    let added = std.num.min(prefix.len().saturating_mul(count), text.len())
+    // Counting the lines of a large text costs more than it saves.
+    let count = if text.len() < 128 { std.bytes.count_byte(bytes, '\n') } else { text.len() / 128 }
+    let added = std.num.min(prefix.len().saturating_mul(count + 1), text.len())
     let out = std.text.with_capacity(text.len() + added)
     let copied: u64 = 0
-    let at: u64 = 0
-    let lines = Lines {}
-    while at < text.len() {
-        if !is_line_end(bytes, at) {
-            let before: view str = text[copied..at]
+    let start: u64 = 0
+    let lines = Lines { are_huge: has_huge_lines(text) }
+    while start < text.len() {
+        if !is_line_end(bytes, start) {
+            let before: view str = text[copied..start]
             out.push(before)
             out.push(prefix)
-            copied = at
+            copied = start
         }
-        at = lines.next(bytes)
+        start = lines.next(bytes)
     }
     let rest: view str = text[copied..]
     out.push(rest)
     out
 }
 
-priv fn shared_indentation(text: [u8]) -> [u8] {
-    // Empty until the first line that is not blank.
-    let shared: [u8] = text[..0]
+/// `indent_long_lines` for a text with short lines, where a call to copy each line takes most of the time.
+///
+/// `prefix` has at most 64 bytes, and `added` is the room for all prefixes.
+@overflow(wrap)
+priv fn indent_short_lines(text: [u8], prefix: [u8], added: u64) -> str {
+    // Every prefix is written as 64 bytes, also the last one.
+    let size = text.len() + added + 64
+    let bytes = std.bytes.Bytes.zeroed(size)
+    let out = bytes.slice_mut(0, size)
     let at: u64 = 0
-    let lines = Lines {}
-    while at < text.len() {
-        let same = std.bytes.common_prefix_len(text[at..], shared)
-        if shared.is_empty() || same < shared.len() {
-            let body = at + same
-            while body < text.len() && (text[body] == ' ' || text[body] == '\t') { body += 1 }
-            if !is_line_end(text, body) {
-                shared = if shared.is_empty() { text[at..body] } else { shared[..same] }
-                if shared.is_empty() { return shared }
-            }
-        }
-        at = lines.next(text)
+    let padded: [u8; 64] = [0; 64]
+    let _ = std.slice.copy_bytes(mut padded, prefix)
+    let _ = each_line(text) { start, next =>
+        // The next bytes overwrite what is too much, which is all of it on an empty line.
+        std.simd.u8x64.store(std.simd.u8x64.load(padded, 0), mut out, at)
+        at += if is_empty(text, start, next) { 0 } else { prefix.len() }
+        at = put(mut out, at, text, start, next)
+        true
     }
-    shared
+    bytes.truncate(at)
+    into_text(move bytes)
 }
 
-/// Whether the text of a line ends at `at`. A `\r` without a `\n` after it is text.
-priv fn is_line_end(text: [u8], at: u64) -> bool {
-    if at == text.len() || text[at] == '\n' { return true }
-    text[at] == '\r' && at + 1 < text.len() && text[at + 1] == '\n'
+/// Whether most lines are short, but not empty. This looks only at a part in the middle, because both
+/// answers give the same result.
+///
+/// The way for short lines checks at the end that the result is UTF-8. On long lines, that costs more
+/// than the short way saves. The limits come from measurements.
+@inline(always)
+priv fn has_short_lines(text: [u8]) -> bool {
+    if text.len() < 128 { return false }
+    let len: u64 = if text.len() < 4096 { 128 } else { 2048 }
+    let from = (text.len() - len) / 2
+    let part = text[from..from + len]
+    let lines = std.bytes.count_byte(part, '\n')
+    if lines * 4 > len * 3 { return false }
+    let most: u64 = if std.bytes.is_ascii(part) { 192 } else { 128 }
+    lines * most >= len
 }
 
-/// Walks through the lines of a text and searches 64 bytes at a time.
+/// Whether the lines are so long that `find_byte` finds their ends faster than a search of 64 bytes at a
+/// time. This looks only at a part in the middle too.
+@inline
+priv fn has_huge_lines(text: [u8]) -> bool {
+    let from = text.len() / 2
+    text.len() >= 4096 && std.bytes.find_byte(text, from, from + 2048, '\n') == from + 2048
+}
+
+/// Calls `line` with the start of each line and of the next one, until it returns false.
+///
+/// This first lists the ends of at least 64 lines. A loop over the newlines of each 64 bytes would end
+/// after a number of steps that the processor can't predict, which takes longer than the list.
+@inline(always)
+@overflow(wrap)
+priv fn each_line(text: [u8], line: |u64, u64| -> bool) -> bool {
+    // At most 64 ends, and then those of one more block.
+    let ends: [u64; 128] = [0; 128]
+    let start: u64 = 0
+    let block: u64 = 0
+    while block < text.len() {
+        let count: u64 = 0
+        while block < text.len() && count <= 64 {
+            let newlines = ends_at(text, block)
+            let found = newlines.popcount()
+            // Most blocks have at most 3, so write 3 without a check. `count` leaves out the wrong ones.
+            let i: u64 = 0
+            while i < 3 || (newlines != 0 && i < 64) {
+                ends[count + i] = block + newlines.trailing_zeros() + 1
+                newlines &= newlines - 1
+                i += 1
+            }
+            count += found
+            block += 64
+        }
+        for i in 0..count {
+            if !line(start, ends[i]) { return false }
+            start = ends[i]
+        }
+    }
+    true
+}
+
+/// One bit for each `\n` in the 64 bytes at `at`, and one for the last byte of the text.
+@inline(always)
+@overflow(wrap)
+priv fn ends_at(text: [u8], at: u64) -> u64 {
+    let len = text.len() - at
+    let newlines = newlines_at(text, at)
+    if len > 64 { newlines } else { newlines | (1u64 << (len - 1)) }
+}
+
+/// Copies `text[from..to]` to `out[at..]` and returns the end of the copy.
+///
+/// Up to 128 bytes are a copy of a fixed size, if `text` has so many left. Then `out` has room for them
+/// too, because it has room for the rest of `text`. The next line overwrites what is too much.
+@inline(always)
+@overflow(wrap)
+priv fn put(mut out: [u8], at: u64, text: [u8], from: u64, to: u64) -> u64 {
+    if to - from <= 128 && text.len() - from >= 128 {
+        std.simd.u8x64.store(std.simd.u8x64.load(text, from), mut out, at)
+        std.simd.u8x64.store(std.simd.u8x64.load(text, from + 64), mut out, at + 64)
+    } else {
+        let _ = std.slice.copy_bytes(mut out[at..], text[from..to])
+    }
+    at + (to - from)
+}
+
+/// The bytes are parts of a `str` without its indentation, and whole prefixes. So they are always UTF-8.
+priv fn into_text(move bytes: std.bytes.Bytes) -> str {
+    bytes.into_str() catch { std.Malformed { .. } => {
+        assert false
+        ""
+    } }
+}
+
+/// Walks through the lines of a text.
 @derive(Copy)
 priv struct Lines {
     /// One bit for each `\n` in the 64 bytes before `block` that `next` has not passed yet.
     newlines: u64 = 0
-    /// The start of the next 64 bytes.
+    /// The end of the bytes that `next` has searched.
     block: u64 = 0
+    /// What `has_huge_lines` says about the text.
+    are_huge: bool
 }
 
 /// The start of the next line, or the length of `text` after the last line.
-@inline
+@inline(always)
 priv fn Lines.next(mut lines: Lines, text: [u8]) -> u64 {
-    while lines.newlines == 0 {
-        if lines.block >= text.len() { return text.len() }
-        lines.newlines = newlines_at(text, lines.block)
-        lines.block += 64
-    }
+    if lines.newlines == 0 && !lines.search(text) { return text.len() }
     let newline = lines.block - 64 + lines.newlines.trailing_zeros()
     // This clears the lowest bit.
     lines.newlines &= lines.newlines - 1
     newline + 1
 }
 
+/// Goes to the next 64 bytes with a `\n`. Returns whether there are any.
+@inline(always)
+priv fn Lines.search(mut lines: Lines, text: [u8]) -> bool {
+    // `block` can be after the end of the text.
+    if lines.are_huge && lines.block < text.len() {
+        lines.block = std.bytes.find_byte(text, lines.block, text.len(), '\n')
+    }
+    while lines.block < text.len() {
+        lines.newlines = newlines_at(text, lines.block)
+        lines.block += 64
+        if lines.newlines != 0 { return true }
+    }
+    false
+}
+
 /// One bit for each `\n` in the 64 bytes at `at`, or in the bytes that are left.
-@inline
+@inline(always)
 priv fn newlines_at(text: [u8], at: u64) -> u64 {
     if text.len() - at >= 64 { return std.bytes.mask64(text, at, '\n') }
     let block: [u8; 64] = [0; 64]
     let _ = std.slice.copy_bytes(mut block, text[at..])
     std.bytes.mask64(block, 0, '\n')
+}
+
+/// The position of the first byte from `from` on that is not a space or a tab.
+priv fn skip_blank(text: [u8], from: u64) -> u64 {
+    let at = from
+    while at < text.len() && (text[at] == ' ' || text[at] == '\t') { at += 1 }
+    at
+}
+
+/// Whether a line contains only its line ending.
+@inline(always)
+@overflow(wrap)
+priv fn is_empty(text: [u8], start: u64, next: u64) -> bool {
+    let ending: u64 = if text[start] == '\r' { 2 } else { 1 }
+    next - start == ending && text[next - 1] == '\n'
+}
+
+/// Whether the text of a line ends at `at`. A `\r` without a `\n` after it is text.
+priv fn is_line_end(text: [u8], at: u64) -> bool {
+    if at == text.len() || text[at] == '\n' { return true }
+    text[at] == '\r' && at + 1 < text.len() && text[at + 1] == '\n'
 }

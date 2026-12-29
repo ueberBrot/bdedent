@@ -215,6 +215,146 @@ priv fn slow_indent(text: str, prefix: str) -> str {
     out
 }
 
+/// Characters of 1 and 2 bytes that take `len` bytes, so that copies of a fixed size end inside some of them.
+priv fn mixed_text(len: u64) -> str { "${"x".repeat(len % 2)}${"é".repeat(len / 2)}" }
+
+/// So many short lines that the middle of a text is in them, also if 300 bytes follow.
+const SHORT_LINES: u64 = 100
+
+test "short lines of any length are copied at any distance from the end" {
+    let source = "  ab\n".repeat(SHORT_LINES)
+    let result = "ab\n".repeat(SHORT_LINES)
+    let bodies: Vec<str> = []
+    for len in 0..150u64 { bodies.push(mixed_text(len)) }
+    for body in bodies {
+        for last in bodies {
+            let text = "$source  $body\n  $last"
+            assert strip(text) == "$result$body\n$last"
+            // Here `$last` is never empty, because the two spaces stay.
+            assert indent(text, " ") == "${"   ab\n".repeat(SHORT_LINES)}   $body\n   $last"
+        }
+    }
+    assert has_short_lines("$source  ${bodies[149]}\n  ${bodies[149]}")
+}
+
+test "a short last line has its indentation compared up to the end" {
+    for len in LENGTHS {
+        let spaces = " ".repeat(len)
+        let source = "${spaces}ab\n".repeat(SHORT_LINES)
+        let result = "ab\n".repeat(SHORT_LINES)
+        for last in ["", "c", "\r", "\r\n", "\n", mixed_text(15), mixed_text(16), mixed_text(17)] {
+            assert strip("$source$spaces$last") == "$result$last"
+        }
+        for part in 0..len {
+            // The last line has less of the indentation, but only spaces.
+            assert strip("$source${spaces[..part]}") == result
+        }
+    }
+}
+
+test "lines of equal length work at each position in a block" {
+    for len in 1..140u64 {
+        let line = mixed_text(len)
+        for count in [2u64, 3, 9, 70] {
+            for ending in ["\n", "\r\n"] {
+                let text = "$line$ending".repeat(count)
+                assert strip("  $line$ending".repeat(count)) == text
+                assert strip("$ending  $line$ending".repeat(count)) == "$ending$line$ending".repeat(count)
+                for prefix in ["\t", "é".repeat(31), "é".repeat(32), "x".repeat(65)] {
+                    assert indent(text, prefix) == "$prefix$line$ending".repeat(count)
+                }
+            }
+        }
+    }
+}
+
+test "texts around the sizes that pick another way" {
+    for size in [120u64, 4088] {
+        for len in size..size + 16 {
+            for line in ["  a\n", "  ${"x".repeat(40)}\n", "  ${"x".repeat(1000)}\n"] {
+                let text = line.repeat(len / line.len() + 1)[..len].clone()
+                assert strip(text) == slow_strip(text)
+                assert indent(text, "> ") == slow_indent(text, "> ")
+            }
+        }
+    }
+}
+
+test "long lines of any length are found" {
+    for len in 0..700u64 {
+        let body = "x".repeat(len)
+        // The last line ends in the middle of the bytes that are searched at a time.
+        for last in ["", "y", "y".repeat(130), "y".repeat(400)] {
+            assert strip(" $body\n $last") == slow_strip(" $body\n $last")
+            assert indent("$body\n$last", ">") == slow_indent("$body\n$last", ">")
+        }
+    }
+}
+
+test "huge lines are found" {
+    let half = "x".repeat(4500)
+    for len in 0..70u64 {
+        let body = "$half${mixed_text(len)}"
+        for last in ["", "y", "é\n  b\n\n  c", "y".repeat(63), "y".repeat(64), "y".repeat(65), "${"y".repeat(63)}\n  b"] {
+            let text = "$body\n$last"
+            assert has_huge_lines(text)
+            assert strip("  $text") == if last == "" { text } else { "  $text" }
+            assert strip("  $body\n  $last") == "$body\n${last.replace("\n  ", "\n")}"
+            assert indent(text, ">") == slow_indent(text, ">")
+            assert indent("$body\n  a\n\n$body", ">") == ">$body\n>  a\n\n>$body"
+        }
+    }
+}
+
+test "strip starts again when the indentation gets shorter" {
+    for body in ["ab", "x".repeat(700)] {
+        let starts = ["", " ", "  ", "   \t", "   \t ", " ".repeat(20)]
+        // Four groups of lines with every combination of the starts.
+        for i in 0..1296u64 {
+            let text = ""
+            let rest = i
+            for _ in 0..4 {
+                text.push("${starts[rest % 6]}$body\n".repeat(20))
+                rest /= 6
+            }
+            assert strip(text) == slow_strip(text)
+        }
+    }
+}
+
+test "empty lines work at each position before short lines" {
+    let source = "  ab\n".repeat(SHORT_LINES)
+    let result = "ab\n".repeat(SHORT_LINES)
+    for len in 0..130u64 {
+        let first = mixed_text(len)
+        for count in [63u64, 64, 65, 140] {
+            let empty = "\n".repeat(count)
+            assert strip("  $first\n$empty$source") == "$first\n$empty$result"
+            assert indent("$first|\n$empty$result", "  ") == "  $first|\n$empty$source"
+        }
+    }
+}
+
+test "short lines need one allocation of the right size" {
+    let text = "    abc\n".repeat(10_000)
+    let steps = "${" ".repeat(9)}a\n${" ".repeat(8)}a\n${" ".repeat(7)}a\n$text"
+    for source in [text.clone(), steps] {
+        let before = std.perf.heap_bytes()
+        let out = strip(source)
+        assert std.perf.heap_bytes() - before <= source.len() + 256
+        assert out.len() < source.len()
+    }
+    let before = std.perf.heap_bytes()
+    let once = indent(text, "> ")
+    assert std.perf.heap_bytes() - before <= once.len() + 256
+    // Many empty lines around short lines. Room for a prefix on each line would be 13 MB.
+    let empty = "\n".repeat(100_000)
+    let between = std.perf.heap_bytes()
+    let twice = indent("$empty$text$empty", "x".repeat(64))
+    assert std.perf.heap_bytes() - between < 3_000_000
+    assert twice == slow_indent("$empty$text$empty", "x".repeat(64))
+}
+
 /// What `strip(indent(text, prefix))` returns for a prefix without a line break.
 priv fn after_round_trip(text: str, prefix: str) -> str {
     let spaces = slow_indentation(prefix)
@@ -440,6 +580,44 @@ test "the drawn texts reach the edges" {
         note(mut reach, "the text to indent has shared indentation", is_indentation && is_shared)
         note(mut reach, "the text to indent has only blank lines", is_indentation && !has_text && text != "")
         true
+    }
+    reach.assert_all()
+}
+
+/// A text of 128 bytes to about 10 KB, with lines that have up to 4, 40 or 150 characters.
+priv fn draw_short_lines(mut t: std.Tape) -> str {
+    let shared = draw_whitespace(mut t, [0u64, 1, 4, 15, 16, 17, 40][t.pick(7)])
+    let most = [4u64, 40, 150][t.pick(3)]
+    let size = [128u64, 200, 1000, 10_000][t.pick(4)]
+    let ending = if t.bool() { "\n" } else { "\r\n" }
+    let out = ""
+    while out.len() < size {
+        let kind = t.pick(64)
+        match kind {
+            // A line can have less of the indentation, but a text has only few of these.
+            0 => out.push("${draw_start(mut t, shared)}b$ending"),
+            _ if kind < 3 => out.push(ending.repeat([1u64, 63, 64, 65, 200][t.pick(5)])),
+            _ if kind < 7 => out.push("${draw_start(mut t, shared)}$ending"),
+            _ if kind < 11 => out.push("$shared${BODIES[t.pick(20)]}$ending"),
+            _ => out.push("$shared${mixed_text(1 + t.pick(most))}$ending"),
+        }
+    }
+    if t.bool() { out.push("$shared${mixed_text(t.pick(20))}") }
+    out
+}
+
+test "property: texts of many short lines give the same as the slow versions" {
+    let reach = verify.ReachTracker.new()
+    verify.property(seed: SEED, trials: TRIALS / 4) { mut t =>
+        let text = draw_short_lines(mut t)
+        let prefix = draw_prefix(mut t)
+        t.show("text", text.fmt_quoted())
+        t.show("prefix", prefix.fmt_quoted())
+        note(mut reach, "short lines", has_short_lines(text))
+        note(mut reach, "long lines", !has_short_lines(text))
+        note(mut reach, "a line has less indentation than the first", strip(text) != text
+            && first_indentation(text).len() > shared_indentation(text).len())
+        strip(text) == slow_strip(text) && indent(text, prefix) == slow_indent(text, prefix)
     }
     reach.assert_all()
 }
