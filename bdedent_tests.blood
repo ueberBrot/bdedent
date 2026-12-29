@@ -80,62 +80,381 @@ test "indent keeps an empty text and an empty prefix" {
     assert indent("a\n b\n", "") == "a\n b\n"
 }
 
-/// A text made of the characters that the functions treat in a special way, and a few others.
-priv fn draw_text(mut t: std.Tape) -> str {
-    let parts = ["a", " ", "  ", "\t", "\n", "\r\n", "\r", "é", "\u{a0}"]
-    std.text.join(t.vec(24) { mut t => t.pick(9) }.map { i => parts[i].clone() }, "")
+test "strip undoes indent only under its conditions" {
+    assert strip(indent("a\n\n  b", "\t ")) == "a\n\n  b"
+    // The prefix has other text.
+    assert strip(indent("a\n  b", " > ")) == "> a\n>   b"
+    // The text already has shared indentation.
+    assert strip(indent("  a\n   b", "\t")) == "a\n b"
+    // The text has only blank lines.
+    assert strip(indent(" \n\n\t", "  ")) == "   \n\n  \t"
 }
 
-priv fn draw_indentation(mut t: std.Tape, max: u64) -> str {
+test "a line break in the prefix is not special" {
+    assert indent("a\n\nb\n", "\n  ") == "\n  a\n\n\n  b\n"
+}
+
+/// The limits of `std.bytes.common_prefix_len`, which compares 1, 8, 16, 32, 128 or 256 bytes at a
+/// time, and of text that is stored inline (23 bytes).
+const LENGTHS: [u64; 28] = [
+    0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 22, 23, 24, 25, 31, 32, 33, 47, 48, 49, 63, 64, 65, 127, 128, 129, 256, 257,
+]
+
+test "strip stops at each position where the indentation differs" {
+    for len in LENGTHS {
+        let spaces = " ".repeat(len)
+        for at in 0..len {
+            let same: view str = spaces[..at]
+            let rest: view str = spaces[at + 1..]
+            assert strip("${spaces}a\n$same\t${rest}b\n") == " ${rest}a\n\t${rest}b\n"
+            assert strip("$same\t${rest}a\n${spaces}b") == "\t${rest}a\n ${rest}b"
+            // A blank line that differs does not change the shared indentation.
+            assert strip("${spaces}a\n$same\t$rest\n${spaces}b") == "a\n\t$rest\nb"
+            assert strip("${spaces}a\n$same\n${spaces}b") == "a\n\nb"
+        }
+        assert strip("${spaces}a\n$spaces\n$spaces\t\n${spaces}b") == "a\n\n\t\nb"
+    }
+}
+
+test "indent takes a prefix of any length" {
+    for len in LENGTHS {
+        for char in ["x", "é"] {
+            let prefix = char.repeat(len)
+            assert indent("a", prefix) == "${prefix}a"
+            assert indent("a\n\nb\n", prefix) == "${prefix}a\n\n${prefix}b\n"
+        }
+    }
+}
+
+/// A line of the slow versions below. They follow the documented rules and share no code with the
+/// library: they split the text into lines first and compare one character at a time.
+priv struct SlowLine {
+    content: str
+    ending: str
+}
+
+priv fn slow_lines(text: str) -> Vec<SlowLine> {
+    let lines: Vec<SlowLine> = []
+    let parts = text.split("\n")
+    let last = parts.pop() ?? ""
+    for part in parts {
+        if part.ends_with("\r") {
+            lines.push(SlowLine { content: part[..part.len() - 1].clone(), ending: "\r\n" })
+        } else {
+            lines.push(SlowLine { content: part.clone(), ending: "\n" })
+        }
+    }
+    if last != "" { lines.push(SlowLine { content: last, ending: "" }) }
+    lines
+}
+
+priv fn slow_indentation(content: str) -> str {
     let out = ""
-    for _ in 0..t.pick(max + 1) {
-        out.push(if t.bool() { "\t" } else { " " })
+    for c in content.chars() {
+        if c == ' ' { out.push(" ") } else if c == '\t' { out.push("\t") } else { break }
     }
     out
 }
 
-test "property: a second strip changes nothing" {
-    verify.property(seed: 1, trials: 2000) { mut t =>
+priv fn is_blank(line: SlowLine) -> bool { slow_indentation(line.content) == line.content }
+
+priv fn slow_starts_with(content: str, start: str) -> bool {
+    for i in 0..start.len() {
+        if i == content.len() || content.byte(i) != start.byte(i) { return false }
+    }
+    true
+}
+
+priv fn slow_shared(lines: [SlowLine]) -> str {
+    let starts: Vec<str> = []
+    for line in lines {
+        if !is_blank(line) { starts.push(slow_indentation(line.content)) }
+    }
+    if starts.is_empty() { return "" }
+    let shared = starts[0].clone()
+    while !starts.all({ start => slow_starts_with(start, shared) }) {
+        shared = shared[..shared.len() - 1].clone()
+    }
+    shared
+}
+
+/// Removes from each line the longest start of `shared` that the line starts with.
+priv fn slow_remove(lines: [SlowLine], shared: str) -> str {
+    let out = ""
+    for line in lines {
+        let cut = shared.len()
+        while !slow_starts_with(line.content, shared[..cut]) { cut -= 1 }
+        out.push(line.content[cut..])
+        out.push(line.ending)
+    }
+    out
+}
+
+priv fn slow_strip(text: str) -> str {
+    let lines = slow_lines(text)
+    slow_remove(lines, slow_shared(lines))
+}
+
+priv fn slow_indent(text: str, prefix: str) -> str {
+    let out = ""
+    for line in slow_lines(text) {
+        if line.content != "" { out.push(prefix) }
+        out.push(line.content)
+        out.push(line.ending)
+    }
+    out
+}
+
+/// What `strip(indent(text, prefix))` returns for a prefix without a line break.
+priv fn after_round_trip(text: str, prefix: str) -> str {
+    let spaces = slow_indentation(prefix)
+    if spaces != prefix {
+        // Other text in the prefix ends the shared indentation of all lines.
+        indent(text, prefix[spaces.len()..])
+    } else if slow_lines(text).all({ line => is_blank(line) }) {
+        indent(text, prefix)
+    } else {
+        // This is `text` itself if it has no shared indentation.
+        strip(text)
+    }
+}
+
+test "every text of up to 6 characters gives the same as the slow version" {
+    let texts: Vec<str> = [""]
+    for _ in 0..7 {
+        let longer: Vec<str> = []
+        for text in texts {
+            let once = strip(text)
+            assert once == slow_strip(text)
+            assert strip(once) == once
+            for prefix in ["", "\t", " > "] {
+                assert indent(text, prefix) == slow_indent(text, prefix)
+                assert strip(indent(text, prefix)) == after_round_trip(text, prefix)
+            }
+            for c in ["a", " ", "\t", "\n", "\r"] { longer.push("$text$c") }
+        }
+        texts = longer
+    }
+}
+
+/// Text that a line can have after its indentation. The characters take 1 to 4 bytes, and many of
+/// them look like whitespace, a line ending or nothing.
+const BODIES: [str; 20] = [
+    "a", "a  b \t", "\r", "\r\r", "\ra", "a\r", "a\r  b", "\0", "\u{b}", "\u{c}", "\u{85}", "\u{a0}", "\u{301}",
+    "é", "\u{2003}", "\u{2028}", "日本", "\u{feff}", "🦀", "é\u{301} \u{a0}",
+]
+
+priv fn draw_whitespace(mut t: std.Tape, len: u64) -> str {
+    match t.pick(3) {
+        0 => " ".repeat(len),
+        1 => "\t".repeat(len),
+        _ => {
+            let out = ""
+            for _ in 0..len { out.push(if t.bool() { "\t" } else { " " }) }
+            out
+        },
+    }
+}
+
+/// The start of a line that does not have to share all of `shared`.
+priv fn draw_start(mut t: std.Tape, shared: str) -> str {
+    let len = shared.len()
+    match t.pick(4) {
+        0 => draw_whitespace(mut t, t.pick(4)),
+        1 => shared[..t.pick(len + 1)].clone(),
+        2 if len > 0 => {
+            // One character differs: the first, the last or any other.
+            let at = [0u64, len - 1, t.pick(len)][t.pick(3)]
+            let other = if shared.byte(at) == ' ' { "\t" } else { " " }
+            "${shared[..at]}$other${shared[at + 1..]}"
+        },
+        _ => "$shared${draw_whitespace(mut t, t.pick(4))}",
+    }
+}
+
+/// A text of lines that share an indentation, except the lines that `odd` picks and blank lines.
+priv fn draw_text(mut t: std.Tape) -> str {
+    let shared = draw_whitespace(mut t, LENGTHS[t.pick(28)])
+    let count = if t.pick(8) == 0 { t.pick(60) } else { t.pick(7) }
+    // None, the first, the last or all.
+    let odd = t.pick(4)
+    let out = ""
+    for i in 0..count {
+        let last = i + 1 == count
+        let kind = t.pick(8)
+        let is_odd = kind < 2 || odd == 3 || (odd == 1 && i == 0) || (odd == 2 && last)
+        let line = if kind == 0 { "" } else if is_odd { draw_start(mut t, shared) } else { "$shared" }
+        match kind {
+            // An empty or a blank line.
+            0 | 1 => (),
+            2 => line.push("${"x".repeat(LENGTHS[t.pick(28)])}é"),
+            _ => line.push(BODIES[t.pick(20)]),
+        }
+        if !last || t.bool() { line.push(if t.bool() { "\r\n" } else { "\n" }) }
+        // Many equal lines in a row.
+        let times: u64 = if t.pick(16) == 0 && !last { [2u64, 65, 300][t.pick(3)] } else { 1 }
+        out.push(line.repeat(times))
+    }
+    out
+}
+
+priv fn draw_prefix(mut t: std.Tape) -> str {
+    let spaces = draw_whitespace(mut t, LENGTHS[t.pick(28)])
+    if t.bool() { return spaces }
+    "$spaces${["> ", "日本 ", "🦀", "\r", "é".repeat(12)][t.pick(5)]}"
+}
+
+/// Text that a failed test shows with escapes.
+@derive(std.Eq)
+priv struct Quoted {
+    text: str
+}
+
+impl std.Show for Quoted {
+    fn show(q: Quoted, mut out: str) { out.push(q.text.fmt_quoted()) }
+}
+
+const SEED: u64 = 1
+const TRIALS: u64 = 3000
+
+test "property: strip gives the same as the slow version" {
+    verify.compare<Quoted, Quoted>(
+        .{ seed: SEED, trials: TRIALS },
+        { mut t => Quoted { text: draw_text(mut t) } },
+        { q => Quoted { text: strip(q.text) } },
+        { q => Quoted { text: slow_strip(q.text) } },
+    )
+}
+
+priv struct Indent {
+    text: str
+    prefix: str
+}
+
+impl std.Show for Indent {
+    fn show(i: Indent, mut out: str) { out.push("${i.text.fmt_quoted()} with ${i.prefix.fmt_quoted()}") }
+}
+
+test "property: indent gives the same as the slow version" {
+    verify.compare<Indent, Quoted>(
+        .{ seed: SEED, trials: TRIALS },
+        { mut t => Indent { text: draw_text(mut t), prefix: draw_prefix(mut t) } },
+        { i => Quoted { text: indent(i.text, i.prefix) } },
+        { i => Quoted { text: slow_indent(i.text, i.prefix) } },
+    )
+}
+
+/// All line endings of a text, in order.
+priv fn slow_endings(text: str) -> str {
+    let out = ""
+    for line in slow_lines(text) { out.push(line.ending) }
+    out
+}
+
+test "property: strip and indent fit together" {
+    verify.property(seed: SEED, trials: TRIALS) { mut t =>
         let text = draw_text(mut t)
-        t.show("text", text)
+        let inner = draw_prefix(mut t)
+        let outer = draw_prefix(mut t)
+        t.show("text", text.fmt_quoted())
+        t.show("inner", inner.fmt_quoted())
+        t.show("outer", outer.fmt_quoted())
         let once = strip(text)
         strip(once) == once
+            && slow_endings(once) == slow_endings(text)
+            && strip(indent(text, inner)) == after_round_trip(text, inner)
+            && indent(indent(text, inner), outer) == indent(text, "$outer$inner")
     }
 }
 
-test "property: strip removes exactly the indentation that was added" {
-    verify.property(seed: 2, trials: 2000) { mut t =>
-        let shared = draw_indentation(mut t, 4)
-        // This line has no indentation of its own, so the lines share `shared` and nothing more.
-        let text = "${shared}a"
-        let want = "a"
-        for _ in 0..t.pick(6) {
-            let ending = if t.bool() { "\r\n" } else { "\n" }
-            text.push(ending)
-            want.push(ending)
-            if t.pick(4) == 0 {
-                // A blank line can start with only a part of the shared indentation.
-                let part: view str = shared[..t.pick(shared.len() + 1)]
-                text.push(part)
-                continue
-            }
-            let own = draw_indentation(mut t, 3)
-            let body = if t.bool() { "b \t" } else { "" }
-            text.push("$shared$own$body")
-            want.push("$own$body")
-        }
-        t.show("text", text)
-        strip(text) == want
+priv fn note(mut reach: verify.ReachTracker, edge: str, is_reached: bool) {
+    let _ = reach.sometimes(edge, is_reached)
+}
+
+/// Records which edges `text` reaches. The edges of short texts are not here, because another test
+/// tries every short text.
+priv fn note_edges(mut reach: verify.ReachTracker, text: str) {
+    let lines = slow_lines(text)
+    let shared = slow_shared(lines)
+    let blanks = lines.filter { line => is_blank(line) }
+    let has_text = blanks.len() < lines.len()
+    if has_text { note(mut reach, "${shared.len()} shared characters", true) }
+    note(mut reach, "tabs and spaces are shared", shared.contains(" ") && shared.contains("\t"))
+    if !lines.is_empty() {
+        let is_ended_by_first = slow_shared(lines[1..]).len() > shared.len()
+        let is_ended_by_last = slow_shared(lines[..lines.len() - 1]).len() > shared.len()
+        note(mut reach, "only the first line ends the sharing", is_ended_by_first)
+        note(mut reach, "only the last line ends the sharing", is_ended_by_last)
+        note(mut reach, "only the last of 65 lines ends the sharing", is_ended_by_last && lines.len() >= 65)
+    }
+
+    let len = shared.len()
+    note(mut reach, "a blank line has all of the shared indentation", len > 0 && blanks.any({ b => b.content == shared }))
+    note(mut reach, "a blank line has less", blanks.any({ b =>
+        b.content != "" && b.content.len() < len && slow_starts_with(shared, b.content)
+    }))
+    note(mut reach, "a blank line has more", len > 0 && blanks.any({ b =>
+        b.content.len() > len && slow_starts_with(b.content, shared)
+    }))
+    note(mut reach, "a blank line differs in the middle", len > 0 && blanks.any({ b =>
+        b.content.len() == len && b.content != shared && b.content.byte(0) == shared.byte(0)
+    }))
+    note(mut reach, "nothing is shared, but a blank line has spaces", has_text && len == 0 && blanks.any({ b =>
+        b.content != ""
+    }))
+
+    note(mut reach, "65 empty lines with \\n", text.contains("\n".repeat(66)))
+    note(mut reach, "65 empty lines with \\r\\n", text.contains("\r\n".repeat(66)))
+    note(mut reach, "300 lines", lines.len() >= 300)
+    note(mut reach, "a line of 128 bytes", lines.any({ line => line.content.len() >= len + 128 }))
+    for body in BODIES {
+        let is_there = text.contains("\t$body\r\n") || text.contains(" $body\r\n")
+        note(mut reach, "${body.fmt_quoted()} is all text of an indented line", is_there)
     }
 }
 
-test "property: strip undoes indent" {
-    verify.property(seed: 3, trials: 2000) { mut t =>
-        // The first line has text and no indentation, so nothing is shared.
-        let text = "a${draw_text(mut t)}"
-        let prefix = draw_indentation(mut t, 4)
-        t.show("text", text)
-        t.show("prefix", prefix)
-        strip(indent(text, prefix)) == text
+test "the drawn texts reach the edges" {
+    let reach = verify.ReachTracker.new()
+    for len in LENGTHS { reach.expect(.Sometimes, "$len shared characters") }
+    // The same seed and the same order of draws give the texts of the properties.
+    verify.property(seed: SEED, trials: TRIALS) { mut t =>
+        let text = draw_text(mut t)
+        let prefix = draw_prefix(mut t)
+        note_edges(mut reach, text)
+
+        let is_indentation = prefix != "" && slow_indentation(prefix) == prefix
+        let has_text = slow_lines(text).any { line => !is_blank(line) }
+        let is_shared = strip(text) != text
+        note(mut reach, "strip undoes indent", is_indentation && has_text && !is_shared)
+        note(mut reach, "the prefix has other text", slow_indentation(prefix) != prefix && text != "")
+        note(mut reach, "the text to indent has shared indentation", is_indentation && is_shared)
+        note(mut reach, "the text to indent has only blank lines", is_indentation && !has_text && text != "")
+        true
     }
+    reach.assert_all()
+}
+
+/// Checks that the texts show a difference if `strip` used the indentation that `mistake` returns.
+priv fn check_mistake(name: str, mistake: [SlowLine] -> str) -> verify.BreakVerdict {
+    let proof = verify.check_compare<Quoted, Quoted>(
+        .{ seed: SEED, trials: TRIALS },
+        { mut t => Quoted { text: draw_text(mut t) } },
+        { q =>
+            let lines = slow_lines(q.text)
+            Quoted { text: slow_remove(lines, mistake(lines)) }
+        },
+        { q => Quoted { text: slow_strip(q.text) } },
+    )
+    verify.breaks(name, proof, .{})
+}
+
+test "the drawn texts show typical mistakes" {
+    verify.assert_all_break([
+        check_mistake("misses the last line", { lines => slow_shared(lines[..lines.len().saturating_sub(1)]) }),
+        check_mistake("reads only 64 lines", { lines => slow_shared(lines[..std.num.min(lines.len(), 64)]) }),
+        check_mistake("compares only 64 characters", { lines =>
+            let shared = slow_shared(lines)
+            shared[..std.num.min(shared.len(), 64)].clone()
+        }),
+    ])
 }
