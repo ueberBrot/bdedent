@@ -1,0 +1,103 @@
+/// Removes the indentation that all lines of a text share, and adds indentation to each line.
+///
+/// Indentation is the run of spaces and tabs at the start of a line. A line is blank if it contains
+/// only spaces and tabs, or nothing. All other characters are text, including a non-breaking space.
+///
+/// A line ends with `\n` or `\r\n`. Both functions keep each line ending as it is, and they do not
+/// add or remove a final one. A `\r` without a `\n` after it is text.
+namespace dedent
+
+/// Returns `text` without the indentation that all of its lines share.
+///
+/// The shared indentation is the longest run of spaces and tabs that every line starts with. Blank
+/// lines do not count. A tab and a space are different characters, so a line that starts with a tab
+/// and a line that starts with a space share nothing.
+///
+/// A blank line loses only the part of the shared indentation that it starts with. If all lines are
+/// blank, the text stays the same.
+pub fn strip(text: str) -> str {
+    let shared: view str = shared_indentation(text)
+    let out = std.text.with_capacity(text.len())
+    let at: u64 = 0
+    while at < text.len() {
+        let line = line_at(text, at)
+        // The whole of `shared`, except on a blank line.
+        let cut = common_prefix(text[at..line.body], shared)
+        let rest: view str = text[at + cut..line.next]
+        out.push(rest)
+        at = line.next
+    }
+    out
+}
+
+/// Returns `text` with `prefix` at the start of each line that is not empty.
+///
+/// A blank line that contains spaces or tabs gets the prefix too. The prefix can be any text, such as
+/// four spaces, a tab or `> `.
+///
+/// `strip` undoes `indent` if the prefix contains only spaces and tabs, and `text` has no shared
+/// indentation. `text` must also have at least one line that is not blank.
+pub fn indent(text: str, prefix: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    let at: u64 = 0
+    while at < text.len() {
+        let line = line_at(text, at)
+        if line.end > at { out.push(prefix) }
+        let whole: view str = text[at..line.next]
+        out.push(whole)
+        at = line.next
+    }
+    out
+}
+
+/// Offsets in a text. The line is blank if `body == end`.
+@derive(Copy)
+priv struct Line {
+    /// The first character that is not a space or a tab.
+    body: u64
+    /// The start of the line ending.
+    end: u64
+    /// The start of the next line.
+    next: u64
+}
+
+priv fn line_at(text: str, start: u64) -> Line {
+    let newline = std.text.find_byte_in(text, start, text.len(), '\n')
+    let end = newline
+    let next = newline
+    if newline < text.len() {
+        next = newline + 1
+        // A `\r` without a `\n` after it is text.
+        if newline > start && text.byte(newline - 1) == '\r' { end = newline - 1 }
+    }
+    let body = start
+    while body < end && (text.byte(body) == ' ' || text.byte(body) == '\t') {
+        body += 1
+    }
+    Line { body, end, next }
+}
+
+priv fn shared_indentation(text: str) -> view str {
+    let shared: Option<view str> = .None
+    let at: u64 = 0
+    while at < text.len() {
+        let line = line_at(text, at)
+        if line.body < line.end {
+            let own: view str = text[at..line.body]
+            let len = if shared is .Some(s) { common_prefix(own, s) } else { own.len() }
+            let common: view str = own[..len]
+            shared = .Some(common)
+        }
+        at = line.next
+    }
+    shared ?? ""
+}
+
+/// The number of bytes that `a` and `b` both start with.
+priv fn common_prefix(a: view str, b: view str) -> u64 {
+    let n: u64 = 0
+    while n < a.len() && n < b.len() && a.byte(n) == b.byte(n) {
+        n += 1
+    }
+    n
+}

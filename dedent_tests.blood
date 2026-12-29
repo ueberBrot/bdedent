@@ -1,0 +1,141 @@
+namespace dedent
+
+test "the shared indentation goes and the rest stays" {
+    assert strip("    a\n      b\n    c\n") == "a\n  b\nc\n"
+    assert strip("\t\ta\n\tb") == "\ta\nb"
+    assert strip("  a") == "a"
+}
+
+test "a line without indentation means nothing is shared" {
+    assert strip("a\n    b\n  c\n") == "a\n    b\n  c\n"
+    assert strip("    a\nb\n") == "    a\nb\n"
+}
+
+test "a tab is not a number of spaces" {
+    assert strip("\ta\n    b\n") == "\ta\n    b\n"
+    assert strip("\ta\n        b\n") == "\ta\n        b\n"
+    assert strip(" \ta\n  b\n") == "\ta\n b\n"
+    assert strip("\t a\n\t\tb\n") == " a\n\tb\n"
+    assert strip(" \t a\n \t b\n") == "a\nb\n"
+}
+
+test "blank lines do not count towards the shared indentation" {
+    assert strip("    a\n\n    b\n") == "a\n\nb\n"
+    assert strip("    a\n  \n    b\n") == "a\n\nb\n"
+    assert strip(" \n    a\n") == "\na\n"
+    assert strip("    a\n ") == "a\n"
+}
+
+test "a blank line keeps what is not shared indentation" {
+    assert strip("  a\n     \n  b\n") == "a\n   \nb\n"
+    assert strip("  a\n\t\n  b\n") == "a\n\t\nb\n"
+    assert strip("  a\n \t\n  b\n") == "a\n\t\nb\n"
+    assert strip("a\n  \nb\n") == "a\n  \nb\n"
+}
+
+test "a text with only blank lines stays the same" {
+    for text in ["", " ", "\n", "\r\n", "  \n  \n", "\t\r\n \n"] {
+        assert strip(text) == text
+    }
+}
+
+test "strip keeps line endings" {
+    assert strip("  a\r\n  b\n  c\r\n") == "a\r\nb\nc\r\n"
+    assert strip("  a\r\n\r\n \r\n  b") == "a\r\n\r\n\r\nb"
+    assert strip("\n  a\n\n") == "\na\n\n"
+}
+
+test "a carriage return without a newline is text" {
+    assert strip("  a\r    b\n  c") == "a\r    b\nc"
+    // The first line contains only the `\r`, so it is not blank and has no indentation.
+    assert strip("\r\r\n  a") == "\r\r\n  a"
+    assert strip("  \r") == "\r"
+    assert indent("\r", "  ") == "  \r"
+    assert indent("a\rb\r\r\n", "  ") == "  a\rb\r\r\n"
+}
+
+test "whitespace after the indentation stays" {
+    assert strip("  a  b \t\n  c\t \r\n") == "a  b \t\nc\t \r\n"
+    assert indent("a  b \t\nc\t \r\n", " ") == " a  b \t\n c\t \r\n"
+}
+
+test "only spaces and tabs are indentation" {
+    assert strip("\u{a0}a\n\u{a0}b") == "\u{a0}a\n\u{a0}b"
+    assert strip("  \u{a0}\n    a") == "\u{a0}\n  a"
+    assert strip("  \u{c}\n    a") == "\u{c}\n  a"
+    assert strip("  é\n   日本\n") == "é\n 日本\n"
+}
+
+test "indent adds the prefix to each line that is not empty" {
+    assert indent("a\n  b\n\nc", "    ") == "    a\n      b\n\n    c"
+    assert indent("a\r\n\r\nb\n", "\t") == "\ta\r\n\r\n\tb\n"
+    assert indent("a\n \n\t\r\nb", "  ") == "  a\n   \n  \t\r\n  b"
+    assert indent("a\n\nb\n", "> ") == "> a\n\n> b\n"
+}
+
+test "indent keeps an empty text and an empty prefix" {
+    assert indent("", "  ") == ""
+    assert indent("\n", "  ") == "\n"
+    assert indent("\r\n\n", "  ") == "\r\n\n"
+    assert indent("a\n b\n", "") == "a\n b\n"
+}
+
+/// A text made of the characters that the functions treat in a special way, and a few others.
+priv fn draw_text(mut t: std.Tape) -> str {
+    let parts = ["a", " ", "  ", "\t", "\n", "\r\n", "\r", "é", "\u{a0}"]
+    std.text.join(t.vec(24) { mut t => t.pick(9) }.map { i => parts[i].clone() }, "")
+}
+
+priv fn draw_indentation(mut t: std.Tape, max: u64) -> str {
+    let out = ""
+    for _ in 0..t.pick(max + 1) {
+        out.push(if t.bool() { "\t" } else { " " })
+    }
+    out
+}
+
+test "property: a second strip changes nothing" {
+    verify.property(seed: 1, trials: 2000) { mut t =>
+        let text = draw_text(mut t)
+        t.show("text", text)
+        let once = strip(text)
+        strip(once) == once
+    }
+}
+
+test "property: strip removes exactly the indentation that was added" {
+    verify.property(seed: 2, trials: 2000) { mut t =>
+        let shared = draw_indentation(mut t, 4)
+        // This line has no indentation of its own, so the lines share `shared` and nothing more.
+        let text = "${shared}a"
+        let want = "a"
+        for _ in 0..t.pick(6) {
+            let ending = if t.bool() { "\r\n" } else { "\n" }
+            text.push(ending)
+            want.push(ending)
+            if t.pick(4) == 0 {
+                // A blank line can start with only a part of the shared indentation.
+                let part: view str = shared[..t.pick(shared.len() + 1)]
+                text.push(part)
+                continue
+            }
+            let own = draw_indentation(mut t, 3)
+            let body = if t.bool() { "b \t" } else { "" }
+            text.push("$shared$own$body")
+            want.push("$own$body")
+        }
+        t.show("text", text)
+        strip(text) == want
+    }
+}
+
+test "property: strip undoes indent" {
+    verify.property(seed: 3, trials: 2000) { mut t =>
+        // The first line has text and no indentation, so nothing is shared.
+        let text = "a${draw_text(mut t)}"
+        let prefix = draw_indentation(mut t, 4)
+        t.show("text", text)
+        t.show("prefix", prefix)
+        strip(indent(text, prefix)) == text
+    }
+}
