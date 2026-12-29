@@ -5,7 +5,7 @@
 ///
 /// A line ends with `\n` or `\r\n`. Both functions keep each line ending as it is, and they do not
 /// add or remove a final one. A `\r` without a `\n` after it is text.
-namespace dedent
+namespace bdedent
 
 /// Returns `text` without the indentation that all of its lines share.
 ///

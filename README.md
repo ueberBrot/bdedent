@@ -1,4 +1,4 @@
-# dedent
+# bdedent
 
 A Blood library that removes the indentation that all lines of a text share. It can also add indentation to each line.
 
@@ -7,7 +7,7 @@ In `"""` literals, Blood already removes the indentation of the closing `"""` at
 ## Install
 
 ```sh
-blood pkg add github:ueberBrot/blood-dedent@v0.1.0 --name dedent
+blood pkg add github:ueberBrot/bdedent@v0.1.0
 ```
 
 The library needs no capabilities and has no dependencies. It is tested with Blood 0.0.26 on macOS and Linux. Windows is untested.
@@ -21,9 +21,9 @@ namespace examples.basic
 
 test "move a code block to another indentation" {
     let found = "        if ready {\n            start()\n        }\n"
-    let code = dedent.strip(found)
+    let code = bdedent.strip(found)
     assert code == "if ready {\n    start()\n}\n"
-    assert dedent.indent(code, "\t") == "\tif ready {\n\t    start()\n\t}\n"
+    assert bdedent.indent(code, "\t") == "\tif ready {\n\t    start()\n\t}\n"
 }
 ```
 

@@ -1,4 +1,4 @@
-namespace dedent
+namespace bdedent
 
 test "the shared indentation goes and the rest stays" {
     assert strip("    a\n      b\n    c\n") == "a\n  b\nc\n"

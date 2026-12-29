@@ -2,7 +2,7 @@ namespace examples.basic
 
 test "move a code block to another indentation" {
     let found = "        if ready {\n            start()\n        }\n"
-    let code = dedent.strip(found)
+    let code = bdedent.strip(found)
     assert code == "if ready {\n    start()\n}\n"
-    assert dedent.indent(code, "\t") == "\tif ready {\n\t    start()\n\t}\n"
+    assert bdedent.indent(code, "\t") == "\tif ready {\n\t    start()\n\t}\n"
 }

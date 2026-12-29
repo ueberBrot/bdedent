@@ -1,5 +1,5 @@
 Package {
-    name: "dedent"
+    name: "bdedent"
     version: "0.1.0"
     toolchain: "0.0.26"
     caps: []
