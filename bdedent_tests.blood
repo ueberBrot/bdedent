@@ -252,6 +252,56 @@ test "a short last line has its indentation compared up to the end" {
     }
 }
 
+/// Indentation for the way for short lines, and some that it leaves to the other way. Its length changes how
+/// many bytes are compared at once, and what is left for the next 64 bytes.
+const STARTS: [str; 14] = [
+    " ", "\t", "  ", "   ", "    ", "        ", "         ", "\t ", "  \t", "\t\t\t     ", " \t ", "\t\t \t",
+    "                                 ", "                                                                ",
+]
+
+test "indentation and blank lines work at each position in 64 bytes" {
+    for start in STARTS {
+        for len in 0..66u64 {
+            let text = "$start${"x".repeat(len)}|\n"
+            for part in [0u64, 1, start.len() / 2, start.len() - 1, start.len()] {
+                let blank: view str = start[..part]
+                text.push("$blank\n$blank\r\n$blank \n$start$blank\tb\n$blank\t \r\n${start}é\r\n")
+            }
+            assert has_short_lines(text)
+            assert strip(text) == slow_strip(text)
+            // A line with less indentation, which also starts in every place.
+            let less = "$text${start[..start.len() - 1]}é\n$text"
+            assert strip(less) == slow_strip(less)
+            for prefix in ["\t", "é".repeat(8), "x".repeat(17), " ".repeat(64)] {
+                assert indent(text, prefix) == slow_indent(text, prefix)
+            }
+        }
+    }
+}
+
+test "all combinations of short lines in 32 bytes get their prefixes" {
+    for bits in 0..4096u64 {
+        // Each two bytes are a line or a part of one.
+        let part = ""
+        for i in 0..12u64 { part.push(if (bits >> i) & 1 == 0 { "ab" } else { "c\n" }) }
+        let text = "$part\na\n\n\r\n$part\nabcd\n  $part"
+        assert has_short_lines(text)
+        assert indent(text, "> ") == slow_indent(text, "> ")
+        assert strip(indent(text, "  ")) == slow_strip(slow_indent(text, "  "))
+    }
+}
+
+test "only lines of the same length look like a table" {
+    let line = "${"x".repeat(100)}\n"
+    assert has_equal_lines("abc\n${line.repeat(4)}")
+    assert !has_equal_lines("abc\n${line.repeat(3)}")
+    assert !has_equal_lines("abc\n${line.repeat(3)}x$line")
+    assert !has_equal_lines("")
+    assert !has_equal_lines(line)
+    assert !has_short_lines(line.repeat(50))
+    assert has_short_lines("${line}x$line".repeat(25))
+}
+
 test "lines of equal length work at each position in a block" {
     for len in 1..140u64 {
         let line = mixed_text(len)
