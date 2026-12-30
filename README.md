@@ -49,7 +49,7 @@ pub fn indent(text: str, prefix: str) -> str
 
 - Each line that is not empty gets `prefix` at its start. A blank line that contains spaces or tabs gets it too. An empty line does not.
 - The prefix can be any text, such as four spaces, a tab or `> `.
-- `strip` undoes `indent` if the prefix contains only spaces and tabs, and the text has no shared indentation. The text must also have at least one line that is not blank.
+- `strip` undoes `indent` if the prefix contains only spaces and tabs, and the text has no shared indentation and at least one line that is not blank.
 
 ## License
 

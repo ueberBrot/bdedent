@@ -24,8 +24,7 @@ pub fn strip(text: str) -> str {
         // This is the whole of `shared`, except on a blank line.
         let start = at + std.bytes.common_prefix_len(text[at..], shared)
         let _ = std.bytes.next_line(text, mut at)
-        let rest: view str = text[start..at]
-        out.push(rest)
+        out.push(text[start..at])
     }
     out
 }
@@ -36,7 +35,7 @@ pub fn strip(text: str) -> str {
 /// four spaces, a tab or `> `.
 ///
 /// `strip` undoes `indent` if the prefix contains only spaces and tabs, and `text` has no shared
-/// indentation. `text` must also have at least one line that is not blank.
+/// indentation and at least one line that is not blank.
 pub fn indent(text: str, prefix: str) -> str {
     let out = std.text.with_capacity(text.len())
     let at: u64 = 0
@@ -44,8 +43,7 @@ pub fn indent(text: str, prefix: str) -> str {
         if !is_line_end(text, at) { out.push(prefix) }
         let start = at
         let _ = std.bytes.next_line(text, mut at)
-        let line: view str = text[start..at]
-        out.push(line)
+        out.push(text[start..at])
     }
     out
 }
@@ -69,6 +67,9 @@ priv fn shared_indentation(text: str) -> view str {
 }
 
 /// Whether the text of a line ends at `at`. A `\r` without a `\n` after it is text.
+///
+/// The line end that `std.bytes.next_line` returns does not fit here, because it also leaves out a `\r`
+/// at the end of the text.
 priv fn is_line_end(text: str, at: u64) -> bool {
     let rest: view str = text[at..]
     rest == "" || rest.starts_with("\n") || rest.starts_with("\r\n")
