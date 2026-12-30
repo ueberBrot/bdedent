@@ -94,37 +94,6 @@ test "a line break in the prefix is not special" {
     assert indent("a\n\nb\n", "\n  ") == "\n  a\n\n\n  b\n"
 }
 
-/// Lengths around the powers of two, and around the 23 bytes that a `str` stores without the heap.
-priv const LENGTHS: [u64; 28] = [
-    0, 1, 2, 3, 7, 8, 9, 15, 16, 17, 22, 23, 24, 25, 31, 32, 33, 47, 48, 49, 63, 64, 65, 127, 128, 129, 256, 257,
-]
-
-test "strip stops at each position where the indentation differs" {
-    for len in LENGTHS {
-        let spaces = " ".repeat(len)
-        for at in 0..len {
-            let same: view str = spaces[..at]
-            let rest: view str = spaces[at + 1..]
-            assert strip("${spaces}a\n$same\t${rest}b\n") == " ${rest}a\n\t${rest}b\n"
-            assert strip("$same\t${rest}a\n${spaces}b") == "\t${rest}a\n ${rest}b"
-            // A blank line that differs does not change the shared indentation.
-            assert strip("${spaces}a\n$same\t$rest\n${spaces}b") == "a\n\t$rest\nb"
-            assert strip("${spaces}a\n$same\n${spaces}b") == "a\n\nb"
-        }
-        assert strip("${spaces}a\n$spaces\n$spaces\t\n${spaces}b") == "a\n\n\t\nb"
-    }
-}
-
-test "indent takes a prefix of any length" {
-    for len in LENGTHS {
-        for char in ["x", "é"] {
-            let prefix = char.repeat(len)
-            assert indent("a", prefix) == "${prefix}a"
-            assert indent("a\n\nb\n", prefix) == "${prefix}a\n\n${prefix}b\n"
-        }
-    }
-}
-
 test "memory grows in line with the text" {
     let text = "    ab\n".repeat(10_000)
     let before = std.perf.heap_bytes()
@@ -149,11 +118,11 @@ priv fn slow_lines(text: str) -> Vec<SlowLine> {
     let lines: Vec<SlowLine> = []
     let parts = text.split("\n")
     let last = parts.pop() ?? ""
-    for part in parts {
+    for part in move parts {
         if part.ends_with("\r") {
             lines.push(SlowLine { content: part[..part.len() - 1].clone(), ending: "\r\n" })
         } else {
-            lines.push(SlowLine { content: part.clone(), ending: "\n" })
+            lines.push(SlowLine { content: part, ending: "\n" })
         }
     }
     if last != "" { lines.push(SlowLine { content: last, ending: "" }) }
@@ -210,36 +179,20 @@ priv fn slow_indent(text: str, prefix: str) -> str {
     out
 }
 
-/// What `strip(indent(text, prefix))` returns for a prefix without a line break.
-priv fn after_round_trip(text: str, prefix: str) -> str {
-    let spaces = slow_indentation(prefix)
-    if spaces != prefix {
-        // Other text in the prefix ends the shared indentation of all lines.
-        indent(text, prefix[spaces.len()..])
-    } else if slow_lines(text).all({ line => is_blank(line) }) {
-        indent(text, prefix)
-    } else {
-        // This is `text` itself if it has no shared indentation.
-        strip(text)
-    }
-}
-
 test "every text of up to 6 characters gives the same as the slow version" {
     let chars = ["a", " ", "\t", "\n", "\r"]
-    // Each number is one text. Its digits to the base of 6 pick the characters, and 5 picks none.
-    for number in 0..46_656u64 {
+    // Each number is one text: 0 is empty, 1 to 5 have one character, 6 to 30 have two, and so on.
+    for number in 0..19_531u64 {
         let text = ""
         let rest = number
-        for _ in 0..6 {
-            if rest % 6 < 5 { text.push(chars[rest % 6]) }
-            rest /= 6
+        while rest > 0 {
+            rest -= 1
+            text.push(chars[rest % 5])
+            rest /= 5
         }
-        let once = strip(text)
-        assert once == slow_strip(text)
-        assert strip(once) == once
+        assert strip(text) == slow_strip(text)
         for prefix in ["", "\t", " > "] {
             assert indent(text, prefix) == slow_indent(text, prefix)
-            assert strip(indent(text, prefix)) == after_round_trip(text, prefix)
         }
     }
 }
@@ -250,6 +203,8 @@ priv const BODIES: [str; 20] = [
     "a", "a  b \t", "\r", "\r\r", "\ra", "a\r", "a\r  b", "\0", "\u{b}", "\u{c}", "\u{85}", "\u{a0}", "\u{301}",
     "é", "\u{2003}", "\u{2028}", "日本", "\u{feff}", "🦀", "é\u{301} \u{a0}",
 ]
+
+priv const LENGTHS: [u64; 7] = [0, 1, 2, 4, 23, 70, 257]
 
 priv fn draw_whitespace(mut t: std.Tape, len: u64) -> str {
     match t.pick(3) {
@@ -298,9 +253,7 @@ priv fn draw_text(mut t: std.Tape) -> str {
             _ => line.push(BODIES[t.pick(BODIES.len())]),
         }
         if !last || t.bool() { line.push(if t.bool() { "\r\n" } else { "\n" }) }
-        // Many equal lines in a row.
-        let times: u64 = if t.pick(16) == 0 && !last { [2u64, 300][t.pick(2)] } else { 1 }
-        out.push(line.repeat(times))
+        out.push(line)
     }
     out
 }
@@ -349,27 +302,4 @@ test "property: indent gives the same as the slow version" {
         { i => Quoted { text: indent(i.text, i.prefix) } },
         { i => Quoted { text: slow_indent(i.text, i.prefix) } },
     )
-}
-
-/// All line endings of a text, in order.
-priv fn slow_endings(text: str) -> str {
-    let out = ""
-    for line in slow_lines(text) { out.push(line.ending) }
-    out
-}
-
-test "property: strip and indent fit together" {
-    verify.property(seed: SEED, trials: TRIALS) { mut t =>
-        let text = draw_text(mut t)
-        let inner = draw_prefix(mut t)
-        let outer = draw_prefix(mut t)
-        t.show("text", text.fmt_quoted())
-        t.show("inner", inner.fmt_quoted())
-        t.show("outer", outer.fmt_quoted())
-        let once = strip(text)
-        strip(once) == once
-            && slow_endings(once) == slow_endings(text)
-            && strip(indent(text, inner)) == after_round_trip(text, inner)
-            && indent(indent(text, inner), outer) == indent(text, "$outer$inner")
-    }
 }

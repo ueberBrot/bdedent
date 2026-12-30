@@ -3,8 +3,8 @@
 /// Indentation is the run of spaces and tabs at the start of a line. A line is blank if it contains
 /// only spaces and tabs, or nothing. All other characters are text, including a non-breaking space.
 ///
-/// A line ends with `\n` or `\r\n`. Both functions keep each line ending as it is, and they do not
-/// add or remove a final one. A `\r` without a `\n` after it is text.
+/// A line ends with `\n` or `\r\n`. Both functions keep each line ending as it is and add none of
+/// their own. A `\r` without a `\n` after it is text.
 namespace bdedent
 
 /// Returns `text` without the indentation that all of its lines share.

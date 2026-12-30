@@ -15,7 +15,7 @@ blood pkg add github:ueberBrot/bdedent@v0.0.1
 
 You need Blood 0.0.26. The library has no dependencies and needs no capabilities. It is tested on macOS and Linux, but not on Windows.
 
-For a `"""` literal in your code, you do not need it: Blood removes that indentation at compile time.
+For a `"""` literal in your code, you often do not need it: Blood removes the indentation of the closing `"""` from each line at compile time.
 
 ## Example
 
@@ -37,7 +37,7 @@ pub fn strip(text: str) -> str
 ```
 
 - `strip` removes the longest run of spaces and tabs that every line starts with. Blank lines do not count.
-- A tab and a space are different characters. If one line starts with a tab and another with a space, the text stays the same.
+- A tab and a space are different characters. If one line with text starts with a tab and another line with text starts with a space, the text stays the same.
 - A blank line loses only the part of the shared indentation that it has.
 - If the first line has text and no indentation, the text stays the same.
 
@@ -50,7 +50,7 @@ pub fn indent(text: str, prefix: str) -> str
 - `indent` adds `prefix` to each line, except to empty lines. A line of only spaces or tabs gets it too.
 - The prefix can be any text, such as four spaces, a tab or `> `.
 
-Both functions keep each line ending, `\n` or `\r\n`, and do not add or remove a final one. A `\r` alone does not end a line.
+Both functions keep each line ending, `\n` or `\r\n`, as it is and add none of their own. A `\r` alone does not end a line.
 
 ## License
 
