@@ -217,10 +217,10 @@ priv fn copy_without(block: [u8], cut: u64, mut out: [u8]) -> u64 {
 }
 
 /// For each 8 bits, the positions of the zeros. Only the first 8 bytes of each 16 loaded ones count.
-priv const KEPT: [u8; 2064] = kept_positions()
+priv const KEPT: [u8; 2056] = kept_positions()
 
-priv fn kept_positions() -> [u8; 2064] {
-    let table: [u8; 2064] = [0; 2064]
+priv fn kept_positions() -> [u8; 2056] {
+    let table: [u8; 2056] = [0; 2056]
     for cut in 0..256u64 {
         let to = cut * 8
         for i in 0..8u64 {
@@ -296,7 +296,7 @@ pub fn indent(text: str, prefix: str) -> str {
     if prefix.len() <= 64 && has_short_lines(text) {
         let added = prefix.len() * (std.bytes.count_byte(text, '\n') + 1)
         // With many empty lines, the result can be much smaller than this.
-        if added / 4 <= text.len() { return indent_short_lines(text, prefix, added) }
+        if added / 3 <= text.len() { return indent_short_lines(text, prefix, added) }
     }
     indent_long_lines(text, prefix)
 }
@@ -397,8 +397,8 @@ priv fn insert_more(mut out: [u8], at: u64, part: [u8], place: u64, padded: [u8;
     at + len
 }
 
-/// Whether most lines are short, but not empty. This looks only at a part in the middle, because both
-/// answers give the same result.
+/// Whether most lines are short. This looks only at a part in the middle, because both answers give the
+/// same result.
 ///
 /// The way for short lines checks at the end that the result is UTF-8. On long lines, that costs more
 /// than the short way saves. The limits come from measurements.
@@ -411,14 +411,13 @@ priv fn has_short_lines(text: [u8]) -> bool {
     let from = (text.len() - len) / 2
     let part = text[from..from + len]
     let lines = std.bytes.count_byte(part, '\n')
-    if lines * 4 > len * 3 { return false }
     if text.len() >= 4096 && lines * 80 < len && has_equal_lines(part) { return false }
     let most: u64 = if std.bytes.is_ascii(part) { 192 } else { 128 }
     lines * most >= len
 }
 
-/// Whether the first lines have the same length, such as in a table. Then the processor learns where each
-/// line ends, so the way for long lines is faster from about 80 bytes on.
+/// Whether the first lines seem to have the same length, such as in a table. Then the processor learns
+/// where each line ends, so the way for long lines is faster from about 80 bytes on.
 priv fn has_equal_lines(text: [u8]) -> bool {
     let first = next_line(text, 0)
     let len = next_line(text, first) - first

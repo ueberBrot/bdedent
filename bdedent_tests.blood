@@ -291,7 +291,7 @@ test "all combinations of short lines in 32 bytes get their prefixes" {
     }
 }
 
-test "only lines of the same length look like a table" {
+test "line ends at the same distance look like a table" {
     let line = "${"x".repeat(100)}\n"
     assert has_equal_lines("abc\n${line.repeat(4)}")
     assert !has_equal_lines("abc\n${line.repeat(3)}")
@@ -370,6 +370,13 @@ test "strip starts again when the indentation gets shorter" {
             assert strip(text) == slow_strip(text)
         }
     }
+}
+
+test "the second restart is the last one" {
+    // Without this, a text whose indentation shrinks on every line would take quadratic time.
+    let text = "   a\n  b\n c"
+    assert shorter(text, b"  ", 1) == b"  "
+    assert shorter(text, b"  ", 2) == b" "
 }
 
 test "empty lines work at each position before short lines" {
