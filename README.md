@@ -13,7 +13,7 @@ A Blood library that removes the indentation that all lines of a text share, or 
 blood pkg add github:ueberBrot/bdedent@v0.0.1
 ```
 
-You need Blood 0.0.27. The library has no dependencies and needs no capabilities. It is tested on macOS and Linux, but not on Windows.
+You need Blood 0.0.28. The library has no dependencies and needs no capabilities. It is tested on macOS and Linux, but not on Windows.
 
 For a `"""` literal in your code, you often do not need it: Blood removes the indentation of the closing `"""` from each line at compile time.
 
