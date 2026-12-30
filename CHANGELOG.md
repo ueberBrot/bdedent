@@ -1,5 +1,11 @@
 # bdedent
 
+## 0.0.2
+
+### Patch Changes
+
+- Return the text at once in `indent` if the prefix is empty.
+
 ## 0.0.1
 
 ### Patch Changes
