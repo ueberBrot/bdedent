@@ -303,3 +303,8 @@ test "property: indent gives the same as the slow version" {
         { i => Quoted { text: slow_indent(i.text, i.prefix) } },
     )
 }
+
+test "zero indentation preserves mixed line endings" {
+    let text = "word\r\n\n\t\nend\r".repeat(100)
+    assert indent(text, "") == text
+}

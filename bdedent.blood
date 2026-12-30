@@ -37,6 +37,8 @@ pub fn strip(text: str) -> str {
 /// `strip` undoes `indent` if the prefix contains only spaces and tabs, and `text` has no shared
 /// indentation and at least one line that is not blank.
 pub fn indent(text: str, prefix: str) -> str {
+    // Code at the top level has no indentation to add.
+    if prefix.is_empty() { return text.clone() }
     let out = std.text.with_capacity(text.len())
     let at: u64 = 0
     while at < text.len() {
