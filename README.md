@@ -1,5 +1,7 @@
 # bdedent
 
+[![BloodPkg](https://bloodpkg.org/badge/ueberbrot/bdedent.svg)](https://bloodpkg.org/pkg/ueberbrot/bdedent/)
+
 A Blood library that removes the indentation that all lines of a text share, or adds indentation to each line.
 
 > [!WARNING]
